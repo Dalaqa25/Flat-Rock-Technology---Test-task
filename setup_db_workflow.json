@@ -1,0 +1,150 @@
+{
+  "name": "Setup Supabase RAG Database",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "trigger-node",
+      "name": "When clicking 'Test workflow'",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [200, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [\n  { json: { content: \"Approved Vendor List: Microsoft, Amazon Web Services, Google, Datadog, Slack, Notion, Flat Rock Technology.\" } },\n  { json: { content: \"Payment Terms Policy: The maximum acceptable payment terms are Net 60. Anything exceeding Net 60 must be flagged for financial review.\" } },\n  { json: { content: \"Approved Jurisdictions: Our company only accepts contracts governed by the laws of Georgia, Delaware, New York, California, United States, EU, UK, or England.\" } }\n];"
+      },
+      "id": "code-node",
+      "name": "Define Policies",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [420, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://models.inference.ai.azure.com/embeddings",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_GITHUB_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ input: [$json.content], model: 'cohere-embed-v3-english' }) }}",
+        "options": {}
+      },
+      "id": "hf-node",
+      "name": "Get Embeddings",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [640, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const policies = $('Define Policies').all();\n\nreturn $input.all().map((item, index) => {\n  let embedding;\n  try {\n    embedding = item.json.data[0].embedding;\n  } catch(e) {}\n  \n  return {\n    json: {\n      content: policies[index].json.content,\n      embedding: embedding\n    }\n  };\n});"
+      },
+      "id": "format-node",
+      "name": "Format Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [860, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://cixfpcjujjmbrjgienrv.supabase.co/rest/v1/documents",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "YOUR_SUPABASE_ANON_KEY"
+            },
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_SUPABASE_ANON_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ content: $json.content, embedding: $json.embedding }) }}",
+        "options": {}
+      },
+      "id": "supa-node",
+      "name": "Insert to Supabase",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1080, 300]
+    }
+  ],
+  "connections": {
+    "When clicking 'Test workflow'": {
+      "main": [
+        [
+          {
+            "node": "Define Policies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Define Policies": {
+      "main": [
+        [
+          {
+            "node": "Get Embeddings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Embeddings": {
+      "main": [
+        [
+          {
+            "node": "Format Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Data": {
+      "main": [
+        [
+          {
+            "node": "Insert to Supabase",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "2"
+}

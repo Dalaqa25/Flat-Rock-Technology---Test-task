@@ -1,0 +1,929 @@
+{
+  "name": "Vendor Contract Review Agent",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "b28ddf0e-96f7-4286-a2bb-c59b5c224ae8",
+      "name": "When clicking 'Test workflow'",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -4240,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [\n  { json: { content: \"Approved Vendor List: Microsoft, Amazon Web Services, Google, Datadog, Slack, Notion, Flat Rock Technology.\" } },\n  { json: { content: \"Payment Terms Policy: The maximum acceptable payment terms are Net 60. Anything exceeding Net 60 must be flagged for financial review.\" } },\n  { json: { content: \"Approved Jurisdictions: Our company only accepts contracts governed by the laws of Georgia, Delaware, New York, California, United States, EU, UK, or England.\" } }\n];"
+      },
+      "id": "dd960e8f-a158-4d75-9d80-b2f98ac8e213",
+      "name": "Define Policies",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -4016,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://models.inference.ai.azure.com/embeddings",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_GITHUB_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ input: [$json.content], model: 'cohere-embed-v3-english' }) }}",
+        "options": {}
+      },
+      "id": "16bb0f03-fb9b-48c6-8a80-a00fab6cc920",
+      "name": "Get Embeddings",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -3792,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const policies = $('Define Policies').all();\n\nreturn $input.all().map((item, index) => {\n  let embedding;\n  try {\n    embedding = item.json.data[0].embedding;\n  } catch(e) {}\n  \n  return {\n    json: {\n      content: policies[index].json.content,\n      embedding: embedding\n    }\n  };\n});"
+      },
+      "id": "adbfab78-9b0c-4bb2-b8ee-bf931b80a488",
+      "name": "Format Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3568,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://cixfpcjujjmbrjgienrv.supabase.co/rest/v1/documents",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "YOUR_SUPABASE_ANON_KEY"
+            },
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_SUPABASE_ANON_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ content: $json.content, embedding: $json.embedding }) }}",
+        "options": {}
+      },
+      "id": "01682a10-fb3e-449a-88de-b63098887f85",
+      "name": "Insert to Supabase",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -3344,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "simple": false,
+        "filters": {},
+        "options": {
+          "downloadAttachments": true
+        }
+      },
+      "id": "2aa9539f-c050-48ec-aafc-e0189f1266c7",
+      "name": "Gmail Trigger",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1,
+      "position": [
+        -4240,
+        624
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "kEqFsaKcJnBYqkFh",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "pdf",
+        "binaryPropertyName": "attachment_0",
+        "options": {}
+      },
+      "id": "ec2bdc20-512a-4d30-9271-ed643946f17b",
+      "name": "Extract PDF Text",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        -3792,
+        528
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const gmailData = $('Gmail Trigger').first().json;\nconst pdfText = $input.first().json.text || '';\n\n// Truncate to avoid token limits (keep first 6000 chars)\nconst truncatedText = pdfText.substring(0, 6000) || 'No text could be extracted from this PDF.';\n\nconst systemPrompt = `You are a contract analysis expert. Extract structured data from vendor contracts. Return ONLY valid JSON with no markdown, no code blocks, no explanation. If a field cannot be determined, use null.`;\n\nconst userPrompt = `Extract the following fields from the vendor contract below and return as a single JSON object:\n- vendor_name: string (name of the vendor/company providing services)\n- contract_type: string (e.g. Service Agreement, NDA, MSA, SLA, Subscription Agreement)\n- effective_date: string in YYYY-MM-DD format or null\n- expiration_date: string in YYYY-MM-DD format or null\n- payment_terms: string (e.g. Net 30, Net 60, monthly, upon delivery) or null\n- auto_renewal: boolean or null (true if contract auto-renews)\n- jurisdiction: string (governing law, state or country) or null\n- liability_cap: string (maximum liability amount or description) or null\n- key_obligations: array of up to 5 strings describing main obligations\n- red_flags: array of strings for concerning clauses (auto-renewal traps, uncapped liability, unfair termination, excessive penalties, etc)\n- confidence_score: float between 0.0 and 1.0 (how confident you are in extraction quality based on document clarity)\n- missing_fields: array of field names that could not be found in the document\n\nContract text:\n${truncatedText}`;\n\nlet fromAddress = 'unknown';\nif (typeof gmailData.from === 'string') fromAddress = gmailData.from;\nelse if (gmailData.from && gmailData.from.value && gmailData.from.value[0]) fromAddress = gmailData.from.value[0].address;\n\nlet subjectStr = 'No Subject';\nif (typeof gmailData.subject === 'string') subjectStr = gmailData.subject;\nelse if (gmailData.subject && gmailData.subject.value) subjectStr = gmailData.subject.value;\n\nreturn [{\n  json: {\n    email_from: fromAddress,\n    email_subject: subjectStr,\n    received_at: new Date().toISOString(),\n    pdf_text: truncatedText,\n    groq_payload: {\n      model: 'llama-3.3-70b-versatile',\n      messages: [\n        { role: 'system', content: systemPrompt },\n        { role: 'user', content: userPrompt }\n      ],\n      response_format: { type: 'json_object' },\n      temperature: 0.1,\n      max_tokens: 1000\n    }\n  }\n}];"
+      },
+      "id": "66db19b1-8d55-4a42-9735-8b0edd624d9a",
+      "name": "Prepare Groq Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3344,
+        624
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_GROQ_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.groq_payload) }}",
+        "options": {}
+      },
+      "id": "03ea5f7b-335b-4227-ba4c-1d7e5a68a798",
+      "name": "Groq Extract Contract",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -3120,
+        624
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const groqResponse = $input.first().json;\nconst prevData = $('Prepare Groq Payload').first().json;\n\nlet extracted;\ntry {\n  const rawContent = groqResponse.choices[0].message.content;\n  // Strip any accidental markdown code fences just in case\n  const cleaned = rawContent.replace(/```json|```/g, '').trim();\n  extracted = JSON.parse(cleaned);\n} catch (e) {\n  // Groq parse failed - return a safe fallback with low confidence\n  extracted = {\n    vendor_name: null,\n    contract_type: null,\n    effective_date: null,\n    expiration_date: null,\n    payment_terms: null,\n    auto_renewal: null,\n    jurisdiction: null,\n    liability_cap: null,\n    key_obligations: [],\n    red_flags: ['Extraction parsing failed - manual review required'],\n    confidence_score: 0.05,\n    missing_fields: ['all fields']\n  };\n}\n\nreturn [{\n  json: {\n    ...extracted,\n    email_from: prevData.email_from,\n    email_subject: prevData.email_subject,\n    received_at: prevData.received_at,\n    pdf_text: prevData.pdf_text\n  }\n}];"
+      },
+      "id": "3219828c-de77-47bd-a167-9cf6dbf6ca94",
+      "name": "Parse Groq Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2896,
+        624
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://models.inference.ai.azure.com/embeddings",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_GITHUB_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ input: [($json.vendor_name || '') + ' ' + ($json.payment_terms || '') + ' ' + ($json.jurisdiction || '') + ' ' + ($json.contract_type || '')], model: 'cohere-embed-v3-english' }) }}",
+        "options": {}
+      },
+      "id": "9cfbcadc-6bb6-4861-a323-462a2ee5d808",
+      "name": "Generate RAG Embedding",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -2672,
+        624
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ghResponse = $input.first().json;\nconst contractData = $('Parse Groq Response').first().json;\n\nlet embedding;\ntry {\n  embedding = ghResponse.data[0].embedding;\n} catch(e) {}\n\nif (!embedding || !Array.isArray(embedding)) {\n  embedding = new Array(1024).fill(0);\n}\n\nreturn [{\n  json: {\n    ...contractData,\n    query_embedding: embedding\n  }\n}];"
+      },
+      "id": "9e4cf801-9a52-433b-bcc4-1e863ccf5521",
+      "name": "Parse Embedding",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2448,
+        624
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://cixfpcjujjmbrjgienrv.supabase.co/rest/v1/rpc/match_documents",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "YOUR_SUPABASE_ANON_KEY"
+            },
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_SUPABASE_ANON_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ query_embedding: $json.query_embedding, match_threshold: 0.1, match_count: 100 }) }}",
+        "options": {}
+      },
+      "id": "4563ab2f-66fa-47e1-b622-4b2845a7eaee",
+      "name": "Query Supabase RAG",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -2224,
+        624
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst contractData = $('Parse Embedding').first().json;\n\nlet ragResults = [];\nitems.forEach(item => {\n  if (item.json && item.json.content) {\n    ragResults.push(item.json);\n  } else if (Array.isArray(item.json)) {\n    ragResults.push(...item.json);\n  } else if (item.json && typeof item.json === 'object') {\n    const vals = Object.values(item.json);\n    if (vals.length > 0 && typeof vals[0] === 'object' && vals[0].content) {\n      ragResults.push(...vals);\n    }\n  }\n});\n\nconst ragContext = ragResults.map(r => r.content || '').join('\\n---\\n');\n\nconst ragFlags = [];\nconst ragNotes = [];\n\n// --- Check 1: Is vendor in approved vendor list? (only if RAG returned data) ---\nconst vendorRaw = (contractData.vendor_name || '').toLowerCase();\nconst vendorNameClean = vendorRaw.replace(/\\s*\\(.*?\\)/g, '').trim();\nconst vendorTokens = vendorNameClean.split(/\\s+/).filter(t => t.length > 2);\nif (ragContext.trim().length > 0) {\n  const vendorFound = vendorTokens.length > 0 && vendorTokens.some(token => {\n    const re = new RegExp('\\\\b' + token.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&') + '\\\\b', 'i');\n    return re.test(ragContext);\n  });\n  if (vendorFound) {\n    ragNotes.push(`Vendor \"${contractData.vendor_name}\" is a known approved vendor`);\n  } else {\n    ragFlags.push(`Vendor \"${contractData.vendor_name}\" is not on the approved vendor list`);\n  }\n} else {\n  ragNotes.push('RAG returned no policy documents — vendor check skipped');\n}\n\n// --- Check 2: Payment terms vs policy (policy: max Net 60) ---\nconst paymentTerms = (contractData.payment_terms || '').toLowerCase();\nconst netMatch = paymentTerms.match(/net\\s*(\\d+)/);\nif (netMatch) {\n  const days = parseInt(netMatch[1]);\n  if (days > 60) {\n    ragFlags.push(`Payment terms \"${contractData.payment_terms}\" exceed policy maximum of Net 60`);\n  } else {\n    ragNotes.push(`Payment terms within policy (${contractData.payment_terms})`);\n  }\n}\n\n// --- Check 3: Auto-renewal — informational note only, not a hard flag ---\nif (contractData.auto_renewal === true) {\n  ragNotes.push('Contract contains auto-renewal clause — noted for awareness');\n}\n\n// --- Check 4: Jurisdiction check ---\nconst jurisdiction = (contractData.jurisdiction || '').toLowerCase();\nconst approvedJurisdictions = ['georgia', 'delaware', 'new york', 'california', 'united states', 'us', 'eu', 'uk', 'england'];\nif (jurisdiction && !approvedJurisdictions.some(j => jurisdiction.includes(j))) {\n  ragFlags.push(`Jurisdiction \"${contractData.jurisdiction}\" is not on the approved list`);\n}\n\n// --- Check 5: Existing red flags from extraction (informational only, do not auto-flag) ---\nconst extractionFlags = (contractData.red_flags || []).filter(flag => flag && flag.trim() !== '');\n\n// --- Combine all flags (RAG policy violations + LLM notes) ---\nconst allRedFlags = [...extractionFlags, ...ragFlags].filter(flag => flag && flag.trim() !== '');\n\n// --- Confidence: only penalise for RAG policy violations, not LLM flags ---\nlet finalConfidence = parseFloat(contractData.confidence_score) || 0.5;\nfinalConfidence = Math.max(0.05, finalConfidence - (ragFlags.length * 0.1));\nfinalConfidence = Math.round(finalConfidence * 100) / 100;\n\n// --- Routing decision ---\n// Only hard-flag on: very low extraction confidence, too many missing fields,\n// or actual RAG policy violations. LLM red_flags are informational only.\nconst missingFieldCount = (contractData.missing_fields || []).length;\nconst shouldFlag =\n  finalConfidence < 0.55 ||\n  missingFieldCount > 3 ||\n  ragFlags.length > 0;\n\nconst flagReasons = [\n  ...(finalConfidence < 0.55 ? [`Low confidence score (${(finalConfidence * 100).toFixed(0)}%)`] : []),\n  ...(missingFieldCount > 3 ? [`${missingFieldCount} required fields missing`] : []),\n  ...ragFlags\n];\n\nreturn [{\n  json: {\n    ...contractData,\n    rag_context_summary: ragResults.length > 0 ? `Matched ${ragResults.length} policy document(s)` : 'No matching policy documents found',\n    rag_notes: ragNotes,\n    rag_flags: ragFlags,\n    all_red_flags: allRedFlags,\n    final_confidence: finalConfidence,\n    should_flag: shouldFlag,\n    decision: shouldFlag ? 'FLAGGED_FOR_REVIEW' : 'AUTO_PROCESSED',\n    flag_reasons: flagReasons,\n    flag_reason_text: flagReasons.join('; ') || null\n  }\n}];"
+      },
+      "id": "a1b3214d-b43d-48e6-9299-3b2f8ea19ad5",
+      "name": "Enrich and Decide",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2000,
+        624
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "route-condition-1",
+              "leftValue": "={{ $json.decision }}",
+              "rightValue": "AUTO_PROCESSED",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "bae2634c-3bbc-4340-853a-e95ed58e82d6",
+      "name": "Route Contract",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -1552,
+        624
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1OLeRHVplH6huD8kzp-rvHyj5Z5D-kbAjCbME0VrZ1QE",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Processed Contracts",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Vendor Name": "={{ $json.vendor_name }}",
+            "Contract Type": "={{ $json.contract_type }}",
+            "Payment Terms": "={{ $json.payment_terms }}",
+            "Jurisdiction": "={{ $json.jurisdiction }}",
+            "Confidence Score": "={{ $json.final_confidence }}",
+            "Policy Match": "={{ $json.rag_context_summary }}",
+            "Status": "=Approved"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Vendor Name",
+              "displayName": "Vendor Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Contract Type",
+              "displayName": "Contract Type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Payment Terms",
+              "displayName": "Payment Terms",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Jurisdiction",
+              "displayName": "Jurisdiction",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Confidence Score",
+              "displayName": "Confidence Score",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Policy Match",
+              "displayName": "Policy Match",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Status",
+              "displayName": "Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "USER_ENTERED"
+        }
+      },
+      "id": "c2bfc477-ec8b-4dac-a98f-4458f8b1998f",
+      "name": "Sheets: Processed",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        -1328,
+        528
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "1gZGlCl0MgoosuTo",
+          "name": "Google Sheets OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Enrich and Decide').first().json.email_from }}",
+        "subject": "=✅ Contract Processed: {{ $('Enrich and Decide').first().json.vendor_name || 'Unknown Vendor' }}",
+        "emailType": "text",
+        "message": "=Hi,\n\nYour submitted contract has been automatically processed and stored.\n\n--- CONTRACT SUMMARY ---\nVendor: {{ $('Enrich and Decide').first().json.vendor_name || 'N/A' }}\nType: {{ $('Enrich and Decide').first().json.contract_type || 'N/A' }}\nPayment Terms: {{ $('Enrich and Decide').first().json.payment_terms || 'N/A' }}\nEffective: {{ $('Enrich and Decide').first().json.effective_date || 'N/A' }}\nExpires: {{ $('Enrich and Decide').first().json.expiration_date || 'N/A' }}\nJurisdiction: {{ $('Enrich and Decide').first().json.jurisdiction || 'N/A' }}\nAuto-Renewal: {{ $('Enrich and Decide').first().json.auto_renewal !== null ? $('Enrich and Decide').first().json.auto_renewal : 'N/A' }}\nConfidence Score: {{ ($('Enrich and Decide').first().json.final_confidence * 100).toFixed(0) }}%\n\nRAG Check: {{ $('Enrich and Decide').first().json.rag_context_summary }}\n\nNo issues were detected. This contract has been saved to the Processed Contracts sheet.\n\n---\nVendor Contract Review Agent",
+        "options": {}
+      },
+      "id": "e3ee994a-7277-42c8-bdfa-91ef31a61a87",
+      "name": "Email: Confirmation",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2,
+      "position": [
+        -1104,
+        528
+      ],
+      "webhookId": "8bf43d0d-5747-4011-b917-478c19be1a8d",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "kEqFsaKcJnBYqkFh",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1OLeRHVplH6huD8kzp-rvHyj5Z5D-kbAjCbME0VrZ1QE",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Review Queue",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Vendor Name": "={{ $json.vendor_name }}",
+            "Contract Type": "={{ $json.contract_type }}",
+            "Payment Terms": "={{ $json.payment_terms }}",
+            "Jurisdiction": "={{ $json.jurisdiction }}",
+            "Confidence Score": "={{ $json.final_confidence }}",
+            "Policy Match": "={{ $json.rag_context_summary }}",
+            "Status": "=Needs Review"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Vendor Name",
+              "displayName": "Vendor Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Contract Type",
+              "displayName": "Contract Type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Payment Terms",
+              "displayName": "Payment Terms",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Jurisdiction",
+              "displayName": "Jurisdiction",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Confidence Score",
+              "displayName": "Confidence Score",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Policy Match",
+              "displayName": "Policy Match",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Status",
+              "displayName": "Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "f928bbd5-60ea-4192-a04c-6b9fb867956b",
+      "name": "Sheets: Flagged",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        -1328,
+        720
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "1gZGlCl0MgoosuTo",
+          "name": "Google Sheets OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Enrich and Decide').first().json.email_from }}",
+        "subject": "=⚠️ Contract Flagged for Review: {{ $('Enrich and Decide').first().json.vendor_name || 'Unknown Vendor' }}",
+        "emailType": "text",
+        "message": "=Hi,\n\nA submitted contract has been flagged for human review and cannot be auto-processed.\n\n--- FLAG REASONS ---\n{{ $('Enrich and Decide').first().json.flag_reason_text || 'See details below' }}\n\n--- CONTRACT DETAILS ---\nVendor: {{ $('Enrich and Decide').first().json.vendor_name || 'N/A' }}\nType: {{ $('Enrich and Decide').first().json.contract_type || 'N/A' }}\nPayment Terms: {{ $('Enrich and Decide').first().json.payment_terms || 'N/A' }}\nEffective: {{ $('Enrich and Decide').first().json.effective_date || 'N/A' }}\nExpires: {{ $('Enrich and Decide').first().json.expiration_date || 'N/A' }}\nJurisdiction: {{ $('Enrich and Decide').first().json.jurisdiction || 'N/A' }}\nAuto-Renewal: {{ $('Enrich and Decide').first().json.auto_renewal !== null ? $('Enrich and Decide').first().json.auto_renewal : 'N/A' }}\nLiability Cap: {{ $('Enrich and Decide').first().json.liability_cap || 'N/A' }}\nConfidence Score: {{ ($('Enrich and Decide').first().json.final_confidence * 100).toFixed(0) }}%\nMissing Fields: {{ ($('Enrich and Decide').first().json.missing_fields || []).join(', ') || 'None' }}\n\n--- RED FLAGS DETECTED ---\n{{ ($('Enrich and Decide').first().json.all_red_flags || ['None']).join('\\n- ') }}\n\nRAG Check: {{ $('Enrich and Decide').first().json.rag_context_summary }}\n\nThis contract has been saved to the Review Queue sheet. Please review manually.\n\n---\nVendor Contract Review Agent",
+        "options": {}
+      },
+      "id": "754df218-d054-4a30-b918-f829e34a92ad",
+      "name": "Email: Alert",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2,
+      "position": [
+        -1104,
+        720
+      ],
+      "webhookId": "9c04bbed-c597-4e09-803c-474625774052",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "kEqFsaKcJnBYqkFh",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "has-attachment",
+              "leftValue": "={{ $binary ? Object.keys($binary).length : 0 }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "246bf2ee-32d4-49c8-bc6c-01ab6598211a",
+      "name": "Check Attachment",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -4016,
+        624
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "5f30ea11-56fe-468c-b139-0707cea5d9c4",
+      "name": "Merge Paths",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        -3568,
+        624
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { text: '[No PDF attachment found in email - using email body as fallback]\\n\\n' + ($json.text || $json.textAsHtml || 'No text available') } }];"
+      },
+      "id": "d3874838-32c6-4a70-b9d6-43e76f385a30",
+      "name": "No Attachment Fallback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3792,
+        720
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nconsole.log('\\n=== 🔍 ROUTING DEBUG ===');\nconsole.log('should_flag:', data.should_flag, '(type:', typeof data.should_flag, ')');\nconsole.log('decision:', data.decision);\nconsole.log('final_confidence:', data.final_confidence);\nconsole.log('all_red_flags:', data.all_red_flags);\nconsole.log('flag_reasons:', data.flag_reasons);\nconsole.log('\\n🎯 EXPECTED ROUTING:');\nconsole.log('  should_flag === true  → onTrue  → Sheets: Flagged + Email: Alert');\nconsole.log('  should_flag === false → onFalse → Sheets: Processed + Email: Confirmation');\nconsole.log('\\n📊 ACTUAL VALUE: should_flag =', data.should_flag);\nconsole.log('📍 WILL ROUTE TO:', data.should_flag === true ? 'TRUE BRANCH (Flagged)' : 'FALSE BRANCH (Processed)');\nconsole.log('======================\\n');\n\nreturn [{\n  json: {\n    ...data,\n    should_flag: Boolean(data.should_flag)\n  }\n}];"
+      },
+      "id": "ee228851-9b4d-48ed-96a1-38f218451af3",
+      "name": "Debug Before Route",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1776,
+        624
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "When clicking 'Test workflow'": {
+      "main": [
+        [
+          {
+            "node": "Define Policies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Define Policies": {
+      "main": [
+        [
+          {
+            "node": "Get Embeddings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Embeddings": {
+      "main": [
+        [
+          {
+            "node": "Format Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Data": {
+      "main": [
+        [
+          {
+            "node": "Insert to Supabase",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail Trigger": {
+      "main": [
+        [
+          {
+            "node": "Check Attachment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract PDF Text": {
+      "main": [
+        [
+          {
+            "node": "Merge Paths",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Groq Payload": {
+      "main": [
+        [
+          {
+            "node": "Groq Extract Contract",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Groq Extract Contract": {
+      "main": [
+        [
+          {
+            "node": "Parse Groq Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Groq Response": {
+      "main": [
+        [
+          {
+            "node": "Generate RAG Embedding",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate RAG Embedding": {
+      "main": [
+        [
+          {
+            "node": "Parse Embedding",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Embedding": {
+      "main": [
+        [
+          {
+            "node": "Query Supabase RAG",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query Supabase RAG": {
+      "main": [
+        [
+          {
+            "node": "Enrich and Decide",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enrich and Decide": {
+      "main": [
+        [
+          {
+            "node": "Debug Before Route",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Contract": {
+      "main": [
+        [
+          {
+            "node": "Sheets: Processed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sheets: Flagged",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets: Processed": {
+      "main": [
+        [
+          {
+            "node": "Email: Confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets: Flagged": {
+      "main": [
+        [
+          {
+            "node": "Email: Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Attachment": {
+      "main": [
+        [
+          {
+            "node": "Extract PDF Text",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Attachment Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Paths": {
+      "main": [
+        [
+          {
+            "node": "Prepare Groq Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "No Attachment Fallback": {
+      "main": [
+        [
+          {
+            "node": "Merge Paths",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Debug Before Route": {
+      "main": [
+        [
+          {
+            "node": "Route Contract",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "5381987b-afbc-49ee-984c-e200662b885e",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "04e0d22432dff7f23b42da8ace81d1b3f575b2610b141731b9ae0056dcd8c65f"
+  },
+  "id": "o3cVvdIRh3Qg2WvJ",
+  "tags": []
+}
